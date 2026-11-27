@@ -1,0 +1,8 @@
+# Add this block to the HOST's /etc/caddy/Caddyfile (the one already proxying
+# the other apps on this server). Do NOT replace the whole file — just add
+# this as a new block alongside the existing ones, then `caddy validate` and
+# reload. Port 3006 must match APP_PORT in deploy/.env.
+
+recruit.velaiops.com {
+    reverse_proxy 127.0.0.1:3006
+}

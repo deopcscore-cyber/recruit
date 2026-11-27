@@ -1,0 +1,30 @@
+services:
+  recruit:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: recruit
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Forced regardless of what's in .env: PORT/DATA_DIR must match the
+      # EXPOSE'd port above and the volume mount below, or the app breaks or
+      # (worse) silently stops persisting data. A pasted-in Railway .env often
+      # already sets these for Railway's own setup — these two lines win.
+      - PORT=3000
+      - DATA_DIR=/data
+    ports:
+      # Bound to 127.0.0.1 only — never reachable from the internet directly.
+      # The host's Caddy (already running for the other apps) is the only
+      # thing that talks to this port; it terminates HTTPS and proxies in.
+      - "127.0.0.1:${APP_PORT:-3006}:3000"
+    volumes:
+      # Named volume = this app's entire database (users, candidates,
+      # resumes, photos, sessions). Survives container rebuilds/restarts.
+      # This is the Hetzner equivalent of the Railway volume.
+      - recruit_data:/data
+
+volumes:
+  recruit_data:
+    name: recruit_data
