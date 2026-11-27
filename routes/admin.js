@@ -118,6 +118,26 @@ router.delete('/users/:id', async (req, res) => {
   }
 });
 
+// GET /api/admin/backup — streams a tar.gz of the entire DATA_DIR (every
+// user, candidate, resume, and photo) so an admin can pull a full copy of
+// the live data without shell access — e.g. before migrating hosts. Visiting
+// this URL in a browser while logged in as an admin downloads the file
+// directly; nothing on disk is modified.
+router.get('/backup', (req, res) => {
+  const { spawn } = require('child_process');
+  const dataDir = storage.DATA_DIR;
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'application/gzip');
+  res.setHeader('Content-Disposition', `attachment; filename="recruit-pro-backup-${stamp}.tar.gz"`);
+  const tar = spawn('tar', ['-czf', '-', '-C', dataDir, '.']);
+  tar.stdout.pipe(res);
+  tar.stderr.on('data', d => console.error('backup tar stderr:', d.toString()));
+  tar.on('error', err => {
+    console.error('backup tar spawn failed:', err.message);
+    if (!res.headersSent) res.status(500).json({ error: 'tar is not available on this server: ' + err.message });
+  });
+});
+
 // GET /api/admin/candidates?userId=<id> — list candidates for a user
 router.get('/candidates', async (req, res) => {
   try {
