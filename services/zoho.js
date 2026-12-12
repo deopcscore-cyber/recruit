@@ -7,7 +7,7 @@ const axios   = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const storage = require('./storage');
 const { BASE_URL, ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET } = require('../config');
-const { buildRawEmailParts, buildSignatureHtml, buildSignaturePlainText, trackingBaseUrl } = require('./gmail');
+const { buildRawEmailParts, buildSignaturePlainText } = require('./gmail');
 
 const TOKEN_URL      = 'https://accounts.zoho.com/oauth/v2/token';
 const API_BASE_DEFAULT = 'https://mail.zoho.com/api';
@@ -251,25 +251,17 @@ async function uploadAttachment(apiBase, accountId, token, attachment) {
 }
 
 // ── Send email via Zoho REST API ──────────────────────────────────────────────
-// Note: unsubscribeUrl is accepted for signature parity with the other
-// providers but NOT sent — Zoho's REST send endpoint (unlike Gmail's raw MIME,
-// nodemailer, or Graph's internetMessageHeaders) has no field for arbitrary
-// custom headers, so List-Unsubscribe can't be attached here. The unsubscribe
-// LINK still works if a recipient finds it another way (e.g. forwarded); it
-// just won't show as a one-click header on Zoho-sent mail.
-async function sendEmail(userId, { to, cc, subject, body, inReplyTo, references, trackingId, attachments, unsubscribeUrl }) {
+// Plain text only — no HTML, no tracking pixel (a pixel is an <img> tag and
+// has no equivalent in plain text), no unsubscribe link/header.
+async function sendEmail(userId, { to, cc, subject, body, inReplyTo, references, attachments }) {
   const user = await storage.getUserById(userId);
   if (!user) throw new Error('User not found');
 
   const token = await getAccessToken(user);
   const { accountId, address } = user.zoho;
 
-  const sigHtml  = buildSignatureHtml(user);
   const sigPlain = buildSignaturePlainText(user);
-  // Open-tracking pixel only when the user opted in (off by default — it loads
-  // from the app's domain, not the sender's, which hurts deliverability).
-  const pixelTrackingId = user.trackOpens === true ? trackingId : null;
-  const { htmlBody } = buildRawEmailParts({ body, signatureHtml: sigHtml, signaturePlain: sigPlain, trackingId: pixelTrackingId, baseUrl: trackingBaseUrl(user), unsubscribeUrl });
+  const { plainText } = buildRawEmailParts({ body, signaturePlain: sigPlain });
 
   const fromName = (user.zoho.displayName || user.name || '').trim();
   const fromAddr = fromName ? `${fromName} <${address}>` : address;
@@ -278,8 +270,8 @@ async function sendEmail(userId, { to, cc, subject, body, inReplyTo, references,
     fromAddress: fromAddr,
     toAddress:   to,
     subject,
-    content:     htmlBody,
-    mailFormat:  'html'
+    content:     plainText,
+    mailFormat:  'plaintext'
   };
   if (cc) payload.ccAddress = cc;
   if (inReplyTo) payload.inReplyTo = inReplyTo;

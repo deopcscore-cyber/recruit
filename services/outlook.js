@@ -7,7 +7,7 @@ const axios   = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const storage = require('./storage');
 const { BASE_URL, MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET } = require('../config');
-const { buildSignatureHtml, buildSignaturePlainText, trackingBaseUrl, unsubscribeFooterHtml, unsubscribeFooterPlain } = require('./gmail');
+const { buildSignaturePlainText } = require('./gmail');
 
 // 'common' accepts both personal Microsoft accounts (outlook.com/hotmail.com)
 // and work/school (Azure AD) accounts — the Azure app registration's own
@@ -147,24 +147,18 @@ async function getAccessToken(user) {
 
 // ── Send email ────────────────────────────────────────────────────────────────
 
-async function sendEmail(userId, { to, subject, body, trackingId, inReplyTo, references, attachments, unsubscribeUrl }) {
+async function sendEmail(userId, { to, subject, body, inReplyTo, references, attachments }) {
   const user  = await storage.getUserById(userId);
   const token = await getAccessToken(user);
 
-  // Build HTML with tracking pixel + signature
-  const sigHtml   = buildSignatureHtml(user);
+  // Plain text only — no HTML, no tracking pixel (a pixel is an <img> tag and
+  // has no equivalent in plain text), no unsubscribe link/header.
   const sigPlain  = buildSignaturePlainText(user);
-  const trackPx   = (user.trackOpens === true && trackingId)  // opt-in open tracking (off by default)
-    ? `<img src="${trackingBaseUrl(user)}/track/${trackingId}.png" width="1" height="1" style="display:none" />`
-    : '';
-  const unsubFooterHtml  = unsubscribeUrl ? unsubscribeFooterHtml(unsubscribeUrl) : '';
-  const unsubFooterPlain = unsubscribeUrl ? unsubscribeFooterPlain(unsubscribeUrl) : '';
-  const htmlContent = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6">${body.replace(/\n/g, '<br>')}${sigHtml}</div>${unsubFooterHtml}${trackPx}`;
-  const plainContent = body + sigPlain + unsubFooterPlain;
+  const plainContent = body + sigPlain;
 
   const message = {
     subject,
-    body: { contentType: 'HTML', content: htmlContent },
+    body: { contentType: 'Text', content: plainContent },
     toRecipients: [{ emailAddress: { address: to } }]
   };
 
@@ -181,10 +175,8 @@ async function sendEmail(userId, { to, subject, body, trackingId, inReplyTo, ref
   // X-In-Reply-To: renaming them would stop every mail client from
   // recognizing them as the real thing (no native unsubscribe button, no
   // thread grouping) while still claiming to carry them — worse than
-  // honestly not having them. The visible unsubscribe link in the body
-  // (built above, unaffected by this) still satisfies CAN-SPAM; this is the
-  // same situation Zoho is already in (see services/zoho.js) and the same
-  // fix: rely on the visible link instead of the header.
+  // honestly not having them. This is the same situation Zoho is already in
+  // (see services/zoho.js).
   //
   // Known gap: Outlook-sent replies won't RFC-thread in the recipient's
   // client without In-Reply-To/References. Graph's own /reply and

@@ -4,7 +4,7 @@ const { simpleParser } = require('mailparser');
 const { v4: uuidv4 } = require('uuid');
 const dns = require('dns');
 const storage = require('./storage');
-const { buildRawEmailParts, buildSignatureHtml, buildSignaturePlainText, trackingBaseUrl } = require('./gmail');
+const { buildRawEmailParts, buildSignaturePlainText } = require('./gmail');
 
 // Resolve hostname to IPv4 — Railway can't route IPv6 outbound
 async function resolveIPv4(hostname) {
@@ -36,24 +36,16 @@ function makeTransporter(cfg, resolvedHost) {
 // Shared platform Resend account (RESEND_API_KEY env var). Railway blocks
 // outbound SMTP ports, so custom-domain sending routes over HTTPS instead.
 // The consultant's domain must be verified in the Resend account.
-async function sendViaResend({ from, to, cc, subject, html, text, inReplyTo, references, attachments, unsubscribeUrl }) {
+async function sendViaResend({ from, to, cc, subject, text, inReplyTo, references, attachments }) {
   const axios = require('axios');
   const headers = {};
   if (inReplyTo)  headers['In-Reply-To'] = `<${inReplyTo.replace(/[<>]/g, '')}>`;
   if (references) headers['References']  = references;
-  // One-click unsubscribe (RFC 8058) — a real trust signal for Gmail/Yahoo,
-  // and gives recipients an easy opt-out instead of hitting "Report spam".
-  if (unsubscribeUrl) {
-    const fromAddr = (from.match(/<([^>]+)>/) || [])[1] || from;
-    headers['List-Unsubscribe'] = `<mailto:${fromAddr}?subject=unsubscribe>, <${unsubscribeUrl}>`;
-    headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
-  }
 
   const payload = {
     from,
     to: [to],
     subject,
-    html,
     text,
     ...(cc ? { cc: [cc] } : {}),
     ...(Object.keys(headers).length ? { headers } : {}),
@@ -70,7 +62,7 @@ async function sendViaResend({ from, to, cc, subject, html, text, inReplyTo, ref
 }
 
 // ─── Send via SMTP (or Resend when configured) ────────────────────────────────
-async function sendEmail(userId, { to, cc, subject, body, inReplyTo, references, trackingId, attachments, unsubscribeUrl }) {
+async function sendEmail(userId, { to, cc, subject, body, inReplyTo, references, attachments }) {
   const user = await storage.getUserById(userId);
   if (!user?.smtp?.host) throw new Error('SMTP not configured');
 
@@ -79,16 +71,15 @@ async function sendEmail(userId, { to, cc, subject, body, inReplyTo, references,
   const fromName  = (cfg.fromName || user.name || '').trim();
   const from      = fromName ? `"${fromName}" <${fromEmail}>` : fromEmail;
 
-  const sigHtml  = buildSignatureHtml(user);
+  // Plain text only — no HTML, no tracking pixel (a pixel is an <img> tag and
+  // has no equivalent in plain text), no unsubscribe link/header.
   const sigPlain = buildSignaturePlainText(user);
-  const { BASE_URL } = require('../config');
-  const pixelTrackingId = user.trackOpens === true ? trackingId : null;  // opt-in open tracking
-  const { plainText: text, htmlBody: html } = buildRawEmailParts({ body, signatureHtml: sigHtml, signaturePlain: sigPlain, trackingId: pixelTrackingId, baseUrl: trackingBaseUrl(user), unsubscribeUrl });
+  const { plainText: text } = buildRawEmailParts({ body, signaturePlain: sigPlain });
 
   // Prefer Resend when the platform key is set — Railway blocks raw SMTP
   if (process.env.RESEND_API_KEY) {
     try {
-      const id = await sendViaResend({ from, to, cc, subject, html, text, inReplyTo, references, attachments, unsubscribeUrl });
+      const id = await sendViaResend({ from, to, cc, subject, text, inReplyTo, references, attachments });
       return { gmailMessageId: id, gmailThreadId: null, smtpMessageId: id };
     } catch (err) {
       const status = err.response?.status;
@@ -106,23 +97,14 @@ async function sendEmail(userId, { to, cc, subject, body, inReplyTo, references,
   const resolvedHost = await resolveIPv4(cfg.host);
   const transporter = makeTransporter(cfg, resolvedHost);
 
-  const headers = {};
-  if (unsubscribeUrl) {
-    const fromAddr = (from.match(/<([^>]+)>/) || [])[1] || from;
-    headers['List-Unsubscribe'] = `<mailto:${fromAddr}?subject=unsubscribe>, <${unsubscribeUrl}>`;
-    headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
-  }
-
   const mail = {
     from,
     to,
     subject,
     text,
-    html,
     ...(cc        ? { cc }                         : {}),
     ...(inReplyTo ? { inReplyTo: `<${inReplyTo.replace(/[<>]/g, '')}>` } : {}),
     ...(references? { references }                  : {}),
-    ...(Object.keys(headers).length ? { headers } : {}),
     ...(attachments && attachments.length
       ? { attachments: attachments.map(a => ({ filename: a.filename, content: a.content, contentType: a.contentType })) }
       : {})

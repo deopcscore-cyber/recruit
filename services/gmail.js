@@ -21,92 +21,6 @@ function _isGmailRateLimit(e) {
     || e?.code === 429 || e?.response?.status === 429;
 }
 
-// ─── Markdown → HTML converter (used for JD emails) ──────────────────────────
-function inlineFormat(text) {
-  return text
-    .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/_{1,2}([^_]+)_{1,2}/g, '<em>$1</em>');
-}
-
-function markdownToHtml(text) {
-  if (!text) return '';
-  const lines = text.split('\n');
-  const out = [];
-  let inList = false;
-  let inNumberedList = false;
-
-  const closeList = () => {
-    if (inList)        { out.push('</ul>'); inList = false; }
-    if (inNumberedList){ out.push('</ol>'); inNumberedList = false; }
-  };
-
-  for (const line of lines) {
-    // Setext-style heading (underline ===)
-    // ATX headers
-    const h3 = line.match(/^###\s+(.+)$/);
-    const h2 = line.match(/^##\s+(.+)$/);
-    const h1 = line.match(/^#\s+(.+)$/);
-    if (h1 || h2 || h3) {
-      closeList();
-      const lv = h1 ? 1 : h2 ? 2 : 3;
-      const txt = (h1 || h2 || h3)[1];
-      const sz = lv === 1 ? '17px' : lv === 2 ? '15px' : '14px';
-      out.push(`<h${lv} style="margin:16px 0 4px;font-size:${sz};font-weight:bold;color:#2d2d2d;font-family:Arial,Helvetica,sans-serif;line-height:1.4">${inlineFormat(txt)}</h${lv}>`);
-      continue;
-    }
-
-    // Horizontal rule
-    if (line.match(/^[-*_]{3,}\s*$/)) {
-      closeList();
-      out.push('<hr style="border:none;border-top:1px solid #dde3f0;margin:18px 0">');
-      continue;
-    }
-
-    // Bullet list item
-    const bullet = line.match(/^[-*]\s+(.+)$/);
-    if (bullet) {
-      if (!inList) { out.push('<ul style="margin:6px 0 6px 0;padding-left:22px">'); inList = true; }
-      out.push(`<li style="margin:4px 0;color:#2d2d2d;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6">${inlineFormat(bullet[1])}</li>`);
-      continue;
-    }
-
-    // Numbered list item
-    const numbered = line.match(/^\d+\.\s+(.+)$/);
-    if (numbered) {
-      if (!inNumberedList) { out.push('<ol style="margin:6px 0;padding-left:22px">'); inNumberedList = true; }
-      out.push(`<li style="margin:4px 0;color:#2d2d2d;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6">${inlineFormat(numbered[1])}</li>`);
-      continue;
-    }
-
-    // Empty line
-    if (line.trim() === '') {
-      closeList();
-      out.push('<div style="height:8px"></div>');
-      continue;
-    }
-
-    // Italic-only line (e.g. *Confidential | Prepared exclusively for Scott*)
-    const italicLine = line.match(/^\*(.+)\*$/);
-    if (italicLine) {
-      closeList();
-      out.push(`<p style="margin:6px 0;color:#777777;font-style:italic;font-size:13px;font-family:Arial,Helvetica,sans-serif;line-height:1.6">${inlineFormat(italicLine[1])}</p>`);
-      continue;
-    }
-
-    // Regular paragraph
-    closeList();
-    out.push(`<p style="margin:5px 0;color:#2d2d2d;line-height:1.6;font-family:Arial,Helvetica,sans-serif;font-size:14px">${inlineFormat(line)}</p>`);
-  }
-  closeList();
-  return out.join('\n');
-}
-
-// Detect if text contains markdown (not already HTML)
-function hasMarkdown(text) {
-  return /^#{1,3}\s/m.test(text) || /\*\*/.test(text) || /^[-*]\s/m.test(text) || /^---/m.test(text);
-}
 
 function createOAuth2Client() {
   return new google.auth.OAuth2(
@@ -213,48 +127,11 @@ function stripToPlainText(body) {
     .trim();
 }
 
-// Small, visible opt-out link appended after the signature — the header-level
-// List-Unsubscribe (RFC 8058) is invisible and only Gmail/Yahoo surface it as
-// a native button; every other client (and Zoho, which can't carry the header
-// at all) needs a real link a recipient can actually find and click. This is
-// standard practice for any legitimate cold-outreach sender and is itself a
-// trust signal — a real opt-out beats a recipient hitting "Report spam".
-function unsubscribeFooterHtml(url) {
-  return `<p style="margin:16px 0 0;font-size:11px;color:#999999;font-family:Arial,Helvetica,sans-serif">If you'd rather not hear from us again, <a href="${url}" style="color:#999999;text-decoration:underline">unsubscribe here</a>.</p>`;
-}
-function unsubscribeFooterPlain(url) {
-  return `\n\nIf you'd rather not hear from us again, unsubscribe: ${url}`;
-}
+function buildRawEmail({ from, to, cc, subject, body, signaturePlain = '', inReplyTo, references, attachments = [] }) {
+  // Plain text only — no HTML part, no tracking pixel (a pixel is an <img>
+  // tag and has no equivalent in plain text), no unsubscribe link/header.
+  const plainText = stripToPlainText(body) + (signaturePlain || '');
 
-function buildRawEmail({ from, to, cc, subject, body, signatureHtml = '', signaturePlain = '', threadId, inReplyTo, references, trackingId, baseUrl, attachments = [], unsubscribeUrl }) {
-  const boundary = `_wt_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-
-  // ── Plain-text part ───────────────────────────────────────────────────────────
-  // Strip only the email body — signature plain text is appended separately
-  const plainText = stripToPlainText(body) + (signaturePlain || '') + (unsubscribeUrl ? unsubscribeFooterPlain(unsubscribeUrl) : '');
-
-  // ── HTML part — detect format of body ONLY (never include signature in detection) ──
-  const pixel = trackingId
-    ? `<img src="${baseUrl}/track/${trackingId}" width="1" height="1" style="max-height:1px;overflow:hidden;border:0;margin:0;padding:0" />`
-    : '';
-
-  let htmlBody;
-  if (body.includes('<p') || body.includes('<h') || body.includes('<div')) {
-    // Already HTML
-    htmlBody = body;
-  } else if (hasMarkdown(body)) {
-    const converted = markdownToHtml(body);
-    htmlBody = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#2d2d2d;line-height:1.6">${converted}</div>`;
-  } else {
-    // Plain text — convert newlines to <br>
-    htmlBody = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#2d2d2d">${body.replace(/\n/g, '<br>')}</div>`;
-  }
-
-  // Signature is appended AFTER body conversion, separately from detection above
-  const unsubFooter = unsubscribeUrl ? unsubscribeFooterHtml(unsubscribeUrl) : '';
-  const fullHtml = `<html style="color-scheme:light"><body style="color-scheme:light;background-color:#ffffff">${htmlBody}${signatureHtml}${unsubFooter}${pixel}</body></html>`;
-
-  // ── Headers ──────────────────────────────────────────────────────────────────
   // Email headers must be ASCII. Encode non-ASCII chars (em dash, curly quotes,
   // etc.) using RFC 2047 base64 encoded-word syntax so clients decode correctly.
   const safeSubject = /[^\x00-\x7F]/.test(subject)
@@ -271,22 +148,11 @@ function buildRawEmail({ from, to, cc, subject, body, signatureHtml = '', signat
     `Date: ${new Date().toUTCString()}`,
     `Subject: ${safeSubject}`,
     'MIME-Version: 1.0',
-    // With attachments, the outer envelope is multipart/mixed and the
-    // text/html alternative pair becomes a nested part inside it.
     hasAttachments
       ? `Content-Type: multipart/mixed; boundary="${outerBoundary}"`
-      : `Content-Type: multipart/alternative; boundary="${boundary}"`
+      : 'Content-Type: text/plain; charset=utf-8'
   ];
-
-  // One-click unsubscribe (RFC 8058) — a real, recognized trust signal for
-  // Gmail/Yahoo and required outright above their bulk-sender thresholds. Also
-  // gives recipients an easy opt-out instead of hitting "Report spam", which
-  // is one of the worst signals a sender can accumulate.
-  if (unsubscribeUrl) {
-    const fromAddr = (from.match(/<([^>]+)>/) || [])[1] || from;
-    headers.push(`List-Unsubscribe: <mailto:${fromAddr}?subject=unsubscribe>, <${unsubscribeUrl}>`);
-    headers.push('List-Unsubscribe-Post: List-Unsubscribe=One-Click');
-  }
+  if (!hasAttachments) headers.push('Content-Transfer-Encoding: base64');
 
   if (inReplyTo) {
     const bracket = inReplyTo.startsWith('<') ? inReplyTo : `<${inReplyTo}>`;
@@ -294,26 +160,9 @@ function buildRawEmail({ from, to, cc, subject, body, signatureHtml = '', signat
     headers.push(`References: ${references || bracket}`);
   }
 
-  // Base64-encode each MIME part so non-ASCII chars (em dashes, curly quotes, etc.)
-  // survive transit — 7bit only allows ASCII 0-127 and corrupts anything higher.
+  // Base64-encode so non-ASCII chars (em dashes, curly quotes, etc.) survive
+  // transit — 7bit only allows ASCII 0-127 and corrupts anything higher.
   const plainB64 = Buffer.from(plainText, 'utf8').toString('base64').match(/.{1,76}/g).join('\r\n');
-  const htmlB64  = Buffer.from(fullHtml,  'utf8').toString('base64').match(/.{1,76}/g).join('\r\n');
-
-  const alternativePart = [
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=utf-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    plainB64,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/html; charset=utf-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    htmlB64,
-    '',
-    `--${boundary}--`
-  ];
 
   let bodyLines;
   if (hasAttachments) {
@@ -335,15 +184,16 @@ function buildRawEmail({ from, to, cc, subject, body, signatureHtml = '', signat
 
     bodyLines = [
       `--${outerBoundary}`,
-      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: base64',
       '',
-      ...alternativePart,
+      plainB64,
       '',
       ...attachmentParts,
       `--${outerBoundary}--`
     ];
   } else {
-    bodyLines = alternativePart;
+    bodyLines = [plainB64];
   }
 
   const rawEmail = [headers.join('\r\n'), '', ...bodyLines].join('\r\n');
@@ -355,7 +205,7 @@ function buildRawEmail({ from, to, cc, subject, body, signatureHtml = '', signat
     .replace(/=+$/, '');
 }
 
-async function sendEmail(userId, { to, cc, subject, body, threadId, inReplyTo, references, trackingId, attachments, unsubscribeUrl }) {
+async function sendEmail(userId, { to, cc, subject, body, threadId, inReplyTo, references, attachments }) {
   const user = await storage.getUserById(userId);
   if (!user) throw new Error('User not found');
 
@@ -377,15 +227,8 @@ async function sendEmail(userId, { to, cc, subject, body, threadId, inReplyTo, r
     || fromEmail.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
   const from = `"${fromName}" <${fromEmail}>`;
 
-  // Signature is passed separately so buildRawEmail can detect the body format correctly
-  const signatureHtml  = buildSignatureHtml(user);
   const signaturePlain = buildSignaturePlainText(user);
-
-  // Open-tracking is off unless the user explicitly enabled it. When off, no
-  // pixel is embedded — the tracking image loads from the app's domain (not the
-  // sender's), which hurts deliverability, so it's opt-in.
-  const pixelTrackingId = user.trackOpens === true ? trackingId : null;
-  const raw = buildRawEmail({ from, to, cc, subject, body, signatureHtml, signaturePlain, threadId, inReplyTo, references, trackingId: pixelTrackingId, baseUrl: trackingBaseUrl(user), attachments, unsubscribeUrl });
+  const raw = buildRawEmail({ from, to, cc, subject, body, signaturePlain, inReplyTo, references, attachments });
 
   const requestBody = { raw };
   if (threadId) requestBody.threadId = threadId;
@@ -638,20 +481,6 @@ function parseEmailBody(payload) {
   return '';
 }
 
-// ─── Email Signature Builder ───────────────────────────────────────────────────
-// Photos we host live at <app-domain>/photos/…, but the app domain is baked
-// into the stored URL at upload time. After switching to a custom domain, older
-// signatures still point at the old Railway host — so re-anchor any /photos/
-// URL to the current BASE_URL. This keeps the image served from the current
-// (custom) domain and survives future domain changes automatically.
-function normalizePhotoUrl(url) {
-  if (!url) return '';
-  const idx = url.indexOf('/photos/');
-  if (idx === -1 || !/^https?:\/\//i.test(url)) return url;  // external/data URL — leave as-is
-  const base = (BASE_URL || '').replace(/\/+$/, '');
-  return `${base}${url.slice(idx)}`;
-}
-
 // Base URL for the open-tracking pixel. When the user has set up and VERIFIED
 // their own tracking subdomain (e.g. track.theirdomain.com, CNAME'd to the
 // app), the pixel loads from that domain instead of the app's — aligned with
@@ -662,136 +491,6 @@ function trackingBaseUrl(user) {
   const d = (user && user.trackingDomain || '').trim();
   if (d && user.trackingDomainVerified) return `https://${d}`;
   return BASE_URL;
-}
-
-// Re-anchor any hosted /photos/ image URLs inside pasted HTML to the current
-// app domain (same reasoning as normalizePhotoUrl, applied to every <img>).
-function rewritePhotoSrcs(html) {
-  return html.replace(/(<img\b[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])/gi,
-    (m, pre, src, post) => pre + normalizePhotoUrl(src) + post);
-}
-
-// Light sanitizer for a user-pasted signature: strip scripts, pasted document
-// scaffolding, event handlers and javascript: URLs. It's the user's own mail
-// going out under their own account, so this is about keeping the markup clean
-// and safe to render in the Settings preview, not defending against a third
-// party.
-function sanitizeSignatureHtml(html) {
-  const cleaned = String(html || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<\/?(?:html|head|body|meta|title|link|base)\b[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
-    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
-    .replace(/javascript:/gi, '');
-  return rewritePhotoSrcs(cleaned);
-}
-
-function buildSignatureHtml(user) {
-  const sig  = user.signature || {};
-  if (!sig.enabled) return '';
-
-  // ── Custom style ──────────────────────────────────────────────────────────
-  // The user pasted their own signature (from Outlook/Gmail/a generator). Use
-  // it verbatim, only sanitized and with hosted images re-anchored to the
-  // current domain.
-  if (sig.style === 'custom') {
-    const custom = (sig.customHtml || '').trim();
-    if (!custom) return '';
-    return `<div style="margin-top:20px">${sanitizeSignatureHtml(custom)}</div>`;
-  }
-
-  const name = (user.name || '').trim();
-  if (!name) return '';
-
-  const title      = (user.title || '').trim();
-  const company    = (user.companyName || '').trim();
-  const photo      = normalizePhotoUrl((sig.photoUrl || '').trim());
-  const website    = (sig.website   || '').trim();
-  const location   = (sig.location  || '').trim();
-  const linkedin   = (sig.linkedin  || '').trim();
-  const facebook   = (sig.facebook  || '').trim();
-  const twitter    = (sig.twitter   || '').trim();
-  const disclaimer = (sig.disclaimer|| '').trim();
-
-  // ── Minimal style ─────────────────────────────────────────────────────────
-  // A light, text-only signature like the default Gmail/Outlook ones: no photo,
-  // no button graphics, no external anything — the most inbox-friendly option.
-  if (sig.style === 'minimal') {
-    const line2 = [title, company].filter(Boolean).join(' · ');
-    const link  = (href, label) => `<a href="${href}" style="color:#1155cc;text-decoration:none">${label}</a>`;
-    const bits  = [];
-    if (location) bits.push(location);
-    if (website)  bits.push(link(website, website.replace(/^https?:\/\//, '').replace(/\/+$/, '')));
-    if (linkedin) bits.push(link(linkedin, 'LinkedIn'));
-    if (facebook) bits.push(link(facebook, 'Facebook'));
-    if (twitter)  bits.push(link(twitter,  'X'));
-    return `
-<div style="margin-top:20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555555;line-height:1.5">
-  <p style="margin:0 0 10px;font-size:15px;color:#2d2d2d;line-height:1.2">Sincerely,</p>
-  <p style="margin:0;font-size:14px;font-weight:bold;color:#222222">${name}</p>
-  ${line2 ? `<p style="margin:2px 0 0;color:#555555">${line2}</p>` : ''}
-  ${bits.length ? `<p style="margin:3px 0 0;color:#777777">${bits.join('&nbsp;&nbsp;&middot;&nbsp;&nbsp;')}</p>` : ''}
-  ${disclaimer ? `<p style="margin:12px 0 0;font-size:11px;color:#999999;max-width:560px;line-height:1.5">${disclaimer}</p>` : ''}
-</div>`;
-  }
-
-  const photoBlock = photo ? `
-    <td width="108" style="padding-right:14px;vertical-align:middle">
-      <img src="${photo}" width="90" height="90" alt="${name}"
-           style="display:block;border-radius:50%;width:90px;height:90px;object-fit:cover" />
-    </td>` : '';
-
-  const titleLine  = title   ? `<p style="margin:3px 0 0;font-size:13px;color:#444444;font-family:Arial,sans-serif;line-height:1.5">${title}${company ? ' at ' + company : ''}</p>` : '';
-  const companyLine= company ? `<p style="margin:2px 0 0;font-size:13px;color:#444444;font-family:Arial,sans-serif;line-height:1.5">${company}</p>` : '';
-
-  const websiteLine = website  ? `<p style="margin:0 0 5px;font-size:13px;color:#444444;font-family:Arial,sans-serif">&#127760;&nbsp;<a href="${website}" target="_blank" style="color:#444444;text-decoration:none">${website.replace(/^https?:\/\//, '')}</a></p>` : '';
-  const locationLine= location ? `<p style="margin:0 0 5px;font-size:13px;color:#444444;font-family:Arial,sans-serif">&#128205;&nbsp;${location}</p>` : '';
-
-  const pillBtn = (href, bg, label) =>
-    `<a href="${href}" target="_blank"
-        style="display:inline-block;background-color:${bg};color:#ffffff;text-decoration:none;font-family:Arial,sans-serif;font-size:12px;font-weight:700;padding:7px 16px;border-radius:20px;margin-right:8px;line-height:1">${label}</a>`;
-  const socialPills = [];
-  if (linkedin) socialPills.push(pillBtn(linkedin, '#0A66C2', 'in  LinkedIn'));
-  if (facebook) socialPills.push(pillBtn(facebook, '#1877F2', 'f  Facebook'));
-  if (twitter)  socialPills.push(pillBtn(twitter,  '#1a1a1a', 'X  Twitter'));
-  const socialBlock = socialPills.length
-    ? `<p style="margin:0 0 14px">${socialPills.join('')}</p>`
-    : '';
-
-  const disclaimerBlock = disclaimer
-    ? `<p style="margin:0;font-size:11px;color:#888888;line-height:1.6;font-family:Arial,sans-serif;max-width:560px">${disclaimer}</p>`
-    : '';
-
-  // Only show company on its own line if there's no title (title already appends company)
-  const nameBlock = title
-    ? `<p style="margin:0;font-size:20px;font-weight:700;color:#111111;font-family:Arial,sans-serif;line-height:1.2">${name}</p>
-       <p style="margin:5px 0 0;font-size:15px;color:#444444;font-family:Arial,sans-serif;line-height:1.4">${title}</p>
-       ${company ? `<p style="margin:3px 0 0;font-size:15px;color:#444444;font-family:Arial,sans-serif;line-height:1.4">${company}</p>` : ''}`
-    : `<p style="margin:0;font-size:20px;font-weight:700;color:#111111;font-family:Arial,sans-serif;line-height:1.2">${name}</p>
-       ${company ? `<p style="margin:5px 0 0;font-size:15px;color:#444444;font-family:Arial,sans-serif;line-height:1.4">${company}</p>` : ''}`;
-
-  // No external <link> font here on purpose: an external stylesheet reference to
-  // a third-party domain inside email HTML is a spam signal, and email clients
-  // strip <link> tags anyway so it never rendered. Plain, self-contained markup
-  // keeps the message light and inbox-friendly.
-  return `
-<div style="margin-top:24px;font-family:Arial,sans-serif">
-  <p style="margin:0 0 14px;font-size:16px;color:#2d2d2d;line-height:1.2">Sincerely,</p>
-  <table border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:14px;width:100%">
-    <tr>
-      ${photoBlock}
-      <td style="vertical-align:middle">
-        ${nameBlock}
-      </td>
-    </tr>
-  </table>
-  <hr style="border:none;border-top:1px solid #dddddd;margin:0 0 14px">
-  ${websiteLine}
-  ${locationLine}
-  <div style="height:8px"></div>
-  ${socialBlock}
-  ${disclaimerBlock}
-</div>`;
 }
 
 function buildSignaturePlainText(user) {
@@ -811,27 +510,10 @@ function buildSignaturePlainText(user) {
   return '\n' + lines.join('\n');
 }
 
-// ── Shared helper: build plain + HTML content (used by Zoho service too) ──────
-function buildRawEmailParts({ body, signatureHtml = '', signaturePlain = '', trackingId, baseUrl, unsubscribeUrl }) {
-  const plainText = stripToPlainText(body) + (signaturePlain || '') + (unsubscribeUrl ? unsubscribeFooterPlain(unsubscribeUrl) : '');
-
-  const pixel = trackingId
-    ? `<img src="${baseUrl}/track/${trackingId}" width="1" height="1" style="max-height:1px;overflow:hidden;border:0;margin:0;padding:0" />`
-    : '';
-
-  let htmlBody;
-  if (body.includes('<p') || body.includes('<h') || body.includes('<div')) {
-    htmlBody = body;
-  } else if (hasMarkdown(body)) {
-    const converted = markdownToHtml(body);
-    htmlBody = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#2d2d2d;line-height:1.6">${converted}</div>`;
-  } else {
-    htmlBody = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#2d2d2d">${body.replace(/\n/g, '<br>')}</div>`;
-  }
-
-  const unsubFooter = unsubscribeUrl ? unsubscribeFooterHtml(unsubscribeUrl) : '';
-  const fullHtml = `<html style="color-scheme:light"><body style="color-scheme:light;background-color:#ffffff">${htmlBody}${signatureHtml}${unsubFooter}${pixel}</body></html>`;
-  return { plainText, htmlBody: fullHtml };
+// ── Shared helper: build plain-text send content (used by Zoho/SMTP too) ──────
+function buildRawEmailParts({ body, signaturePlain = '' }) {
+  const plainText = stripToPlainText(body) + (signaturePlain || '');
+  return { plainText };
 }
 
 module.exports = {
@@ -843,9 +525,6 @@ module.exports = {
   fetchUnreadReplies,
   parseEmailBody,
   buildRawEmailParts,
-  buildSignatureHtml,
   buildSignaturePlainText,
-  trackingBaseUrl,
-  unsubscribeFooterHtml,
-  unsubscribeFooterPlain
+  trackingBaseUrl
 };
